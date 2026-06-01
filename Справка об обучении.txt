@@ -1,0 +1,523 @@
+<<<<<<<ISP>>>>>>>><<<<<<<ISP>>>>>>>><<<<<<<ISP>>>>>>>><<<<<<<ISP>>>>>>>><<<<<<<ISP>>>>>>>><<<<<<<ISP>>>>>>>><<<<<<<ISP>>>>>>>><<<<<<<ISP>>>>>>>>
+
+
+++++++++++++++++++++ЗАДАЁМ ИМЯ++++++++++++++++++++
+
+hostnamectl set-hostname ISP
+exec bash
+
+++++++++++++++++++++УСТАНОВКА IPTABLES++++++++++++++++++++
+
+apt-get update && apt-get install iptables -y
+
+++++++++++++++++++++СОЗДАНИЕ ДИРЕКТОРИЙ ENP И НАСТРОЙКА++++++++++++++++++++
+
+mkdir /etc/net/ifaces/enp7s{2,3}
+echo 'TYPE=eth' | tee /etc/net/ifaces/enp7s{2,3}/options
+echo '172.16.1.1/28' > /etc/net/ifaces/enp7s2/ipv4address
+echo '172.16.2.1/28' > /etc/net/ifaces/enp7s3/ipv4address
+
+++++++++++++++++++++НАСТРОЙКА IPTABLES++++++++++++++++++++
+
+iptables -t nat -A POSTROUTING -s 172.16.1.1/28 -o enp7s1 -j MASQUERADE
+iptables -t nat -A POSTROUTING -s 172.16.2.1/28 -o enp7s1 -j MASQUERADE
+iptables-save > /etc/sysconfig/iptables
+systemctl enable --now iptables
+
+iptables -t nat -vnL ----проверка правил
+
+++++++++++++++++++++ВКЛЮЧЕНИЕ МАРШРУТИЗАЦИИ++++++++++++++++++++
+
+sed -i 's/net.ipv4.ip_forward = 0/net.ipv4.ip_forward = 1/' /etc/net/sysctl.conf
+systemctl restart network
+
+ip -br -c a 	----проверка адресов
+ip -r 		----проверка маршрутизации
+
+<<<<<<<HQ-RTR>>>>>>>><<<<<<<HQ-RTR>>>>>>>><<<<<<<HQ-RTR>>>>>>>><<<<<<<HQ-RTR>>>>>>>><<<<<<<HQ-RTR>>>>>>>><<<<<<<HQ-RTR>>>>>>>><<<<<<<HQ-RTR>>>>>>>>
+
+++++++++++++++++++++ЗАДАЁМ ИМЯ++++++++++++++++++++
+
+hostnamectl set-hostname HQ-RTR.au-team.irpo
+exec bash
+
+++++++++++++++++++++СОЗДАНИЕ ДИРЕКТОРИЙ VLAN, GRE И НАСТРОЙКА++++++++++++++++++++
+
+mkdir /etc/net/ifaces/enp7s2
+mkdir /etc/net/ifaces/enp7s2.{1..3}
+mkdir /etc/net/ifaces/gre1
+
+echo 'TYPE=eth' > /etc/net/ifaces/enp7s2/options
+
+++++++++++++++++++++В СТОРОНУ ISP++++++++++++++++++++
+
+echo '172.16.1.2/28' > /etc/net/ifaces/enp7s1/ipv4address
+echo 'default via 172.16.1.1' >/etc/net/ifaces/enp7s1/ipv4route
+echo 'nameserver 8.8.8.8' > /etc/net/ifaces/enp7s1/resolv.conf
+sed -i 's/BOOTPROTO=dhcp/BOOTPROTO=static/' /etc/net/ifaces/enp7s1/options
+
+++++++++++++++++++++VLAN++++++++++++++++++++
+
+echo -e 'TYPE=vlan\nHOST=enp7s2\nVID=100' > /etc/net/ifaces/enp7s2.1/options
+echo -e 'TYPE=vlan\nHOST=enp7s2\nVID=200' > /etc/net/ifaces/enp7s2.2/options
+echo -e 'TYPE=vlan\nHOST=enp7s2\nVID=99' > /etc/net/ifaces/enp7s2.3/options
+
+echo '192.168.100.1/27' > /etc/net/ifaces/enp7s2.1/ipv4address
+echo '192.168.200.1/24' > /etc/net/ifaces/enp7s2.2/ipv4address
+echo '192.168.99.1/29' > /etc/net/ifaces/enp7s2.3/ipv4address
+echo '192.168.255.1/30' > /etc/net/ifaces/gre1/ipv4address
+
+++++++++++++++++++++GRE++++++++++++++++++++
+cat <<EOF> /etc/net/ifaces/gre1/options
+TYPE=iptun 
+TUNTYPE=gre 
+TUNLOCAL=172.16.1.2 
+TUNREMOTE=172.16.2.2 
+TUNOPTIONS='ttl 64'
+
+EOF
+
+systemctl restart network 
+
+++++++++++++++++++++УСТАНОВКА DHCP-SERVER, OSPF, IPTABLES, SUDO и TZDATA++++++++++++++++++++
+
+apt-get update && apt-get install nano dhcp-server frr iptables tzdata sudo -y
+
+++++++++++++++++++++НАСТРОЙКА ВРЕМЕНИ++++++++++++++++++++
+
+timedatectl set-timezone Europe/Moscow
+
+++++++++++++++++++++СОЗДАНИЕ И НАСТРОЙКА NET_ADMIN++++++++++++++++++++
+
+useradd net_admin
+echo "net_admin:P@ssw0rd" | chpasswd
+usermod -aG wheel net_admin
+echo "net_admin ALL=(ALL:ALL) NOPASSWD: ALL" > /etc/sudoers.d/net_admin
+
+su -l net_admin
+sudo id
+logout
+++++++++++++++++++++НАСТРОЙКА IPTABLES++++++++++++++++++++
+
+iptables -t nat -A POSTROUTING -s 192.168.100.0/27 -o enp7s1 -j MASQUERADE
+iptables -t nat -A POSTROUTING -s 192.168.200.0/24 -o enp7s1 -j MASQUERADE
+iptables-save > /etc/sysconfig/iptables
+systemctl enable --now iptables
+
+iptables -t nat -vnL ----проверка правил
+
+++++++++++++++++++++НАСТРОЙКА DHCP++++++++++++++++++++
+
+sed -i 's/DHCPDARGS=/DHCPDARGS=enp7s2.2/' /etc/sysconfig/dhcpd
+
+cat <<EOF> /etc/dhcp/dhcpd.conf
+ddns-update-style none;
+
+subnet 192.168.200.0 netmask 255.255.255.0 {
+        option routers                   192.168.200.1;
+        option subnet-mask               255.255.255.0;
+
+        option nis-domain                "au-team.irpo";
+        option domain-name               "au-team.irpo";
+        option domain-name-servers        192.168.100.2;
+
+        range dynamic-bootp 192.168.200.2 192.168.200.2;
+        default-lease-time 21600;
+        max-lease-time 43200;
+}
+
+EOF
+
+systemctl enable --now dhcpd
+
+systemctl status dhcpd ----проверка состояния dhcp
+
+++++++++++++++++++++НАСТРОЙКА OSPF++++++++++++++++++++
+
+sed -i 's/ospfd=no/ospfd=yes/' /etc/frr/daemons ; grep ospf /etc/frr/daemons
+
+cat <<EOF> /etc/frr/frr.conf
+interface gre
+ no ip ospf passive
+exit
+!
+interface gre1
+ ip ospf area 0
+ ip ospf authentication
+ ip ospf authentication-key P@ssw0rd
+ no ip ospf passive
+exit
+!
+interface enp7s2.1
+ ip ospf area 0
+exit
+!
+interface enp7s2.2
+ ip ospf area 0
+exit
+!
+interface enp7s2.3
+ ip ospf area 0
+exit
+!
+router ospf
+ passive-interface default
+exit
+EOF
+
+systemctl enable --now frr
+ip r | grep ospf ----проверка
+
+++++++++++++++++++++ВКЛЮЧЕНИЕ МАРШРУТИЗАЦИИ++++++++++++++++++++
+
+sed -i 's/net.ipv4.ip_forward = 0/net.ipv4.ip_forward = 1/' /etc/net/sysctl.conf
+
+rm -f /etc/net/ifaces/enp7s1/resolv.conf
+echo -e 'search au-team.irpo\nnameserver 192.168.100.2' > /etc/net/ifaces/enp7s1/resolv.conf
+
+systemctl restart network
+
+<<<<<<BR-RTR>>>>>>>><<<<<<<BR-RTR>>>>>>>><<<<<<<BR-RTR>>>>>>>><<<<<<<BR-RTR>>>>>>>><<<<<<<BR-RTR>>>>>>>><<<<<<<BR-RTR>>>>>>>><<<<<<<BR-RTR>>>>>>>>
+
+++++++++++++++++++++ЗАДАЁМ ИМЯ++++++++++++++++++++
+
+hostnamectl set-hostname BR-RTR.au-team.irpo
+exec bash
+
+++++++++++++++++++++СОЗДАНИЕ ДИРЕКТОРИЙ GRE И НАСТРОЙКА++++++++++++++++++++
+mkdir /etc/net/ifaces/enp7s2
+mkdir /etc/net/ifaces/gre1
+echo '172.16.2.2/28' > /etc/net/ifaces/enp7s1/ipv4address
+echo 'default via 172.16.2.1' >/etc/net/ifaces/enp7s1/ipv4route
+echo 'nameserver 8.8.8.8' > /etc/net/ifaces/enp7s1/resolv.conf
+echo '192.168.3.1/29' > /etc/net/ifaces/enp7s2/ipv4address
+echo 'TYPE=eth' > /etc/net/ifaces/enp7s2/options
+echo '192.168.255.2/30' > /etc/net/ifaces/gre1/ipv4address
+
+sed -i 's/BOOTPROTO=dhcp/BOOTPROTO=static/' /etc/net/ifaces/enp7s1/options
+
+cat <<EOF> /etc/net/ifaces/gre1/options
+TYPE=iptun 
+TUNTYPE=gre 
+TUNLOCAL=172.16.2.2 
+TUNREMOTE=172.16.1.2 
+TUNOPTIONS='ttl 64'
+
+EOF
+
+systemctl restart network
+
+++++++++++++++++++++ВКЛЮЧЕНИЕ МАРШРУТИЗАЦИИ++++++++++++++++++++
+
+sed -i 's/net.ipv4.ip_forward = 0/net.ipv4.ip_forward = 1/' /etc/net/sysctl.conf
+
+++++++++++++++++++++УСТАНОВКА OSPF, IPTABLES, SUDO и TZDATA++++++++++++++++++++
+
+apt-get update && apt-get install nano frr iptables tzdata sudo -y
+
+++++++++++++++++++++НАСТРОЙКА ВРЕМЕНИ++++++++++++++++++++
+
+timedatectl set-timezone Europe/Moscow
+
+++++++++++++++++++++НАСТРОЙКА IPTABLES++++++++++++++++++++
+
+iptables -t nat -A POSTROUTING -s 192.168.3.0/29 -o enp7s1 -j MASQUERADE
+iptables-save > /etc/sysconfig/iptables
+systemctl enable --now iptables
+
+iptables -t nat -vnL
+
+++++++++++++++++++++СОЗДАНИЕ И НАСТРОЙКА NET_ADMIN++++++++++++++++++++
+
+useradd net_admin
+echo "net_admin:P@ssw0rd" | chpasswd
+usermod -aG wheel net_admin
+echo "net_admin ALL=(ALL:ALL) NOPASSWD: ALL" > /etc/sudoers.d/net_admin
+
+su -l net_admin
+sudo id
+logout
+
+++++++++++++++++++++НАСТРОЙКА OSPF++++++++++++++++++++
+
+sed -i 's/ospfd=no/ospfd=yes/' /etc/frr/daemons ; grep ospf /etc/frr/daemons
+
+cat <<EOF> /etc/frr/frr.conf
+interface gre1
+ ip ospf area 0
+ ip ospf authentication
+ ip ospf authentication-key P@ssw0rd
+ no ip ospf passive
+exit
+!
+interface enp7s2
+ ip ospf area 0
+exit
+!
+router ospf
+ passive-interface default
+exit
+EOF
+
+systemctl enable --now frr
+ip r | grep ospf ----проверка
+
+rm -f /etc/net/ifaces/enp7s1/resolv.conf
+echo -e 'search au-team.irpo\nnameserver 192.168.100.2' > /etc/net/ifaces/enp7s1/resolv.conf
+systemctl restart network
+<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>>
+
+++++++++++++++++++++ЗАДАЁМ ИМЯ++++++++++++++++++++
+
+hostnamectl set-hostname HQ-CLI.au-team.irpo
+exec bash
+
+++++++++++++++++++++ВКЛЮЧЕНИЕ МАРШРУТИЗАЦИИ++++++++++++++++++++
+
+sed -i 's/net.ipv4.ip_forward = 0/net.ipv4.ip_forward = 1/' /etc/net/sysctl.conf
+
+<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>>
+
+++++++++++++++++++++ЗАДАЁМ ИМЯ++++++++++++++++++++
+
+hostnamectl set-hostname HQ-SRV.au-team.irpo
+exec bash
+
+++++++++++++++++++++СОЗДАНИЕ ДИРЕКТОРИЙ ENP И НАСТРОЙКА++++++++++++++++++++
+
+mkdir /etc/net/ifaces/ens18
+sed -i 's/BOOTPROTO=dhcp/BOOTPROTO=static/' /etc/net/ifaces/enp7s1/options
+echo '192.168.100.2/27' > /etc/net/ifaces/ens18/ipv4address
+echo 'default via 192.168.100.1' > /etc/net/ifaces/ens18/ipv4route
+echo -e 'TYPE=vlan\nHOST=enp7s1\nVID=100' > /etc/net/ifaces/ens18/options
+echo 'nameserver 8.8.8.8' > /etc/net/ifaces/ens18/resolv.conf
+systemctl restart network
+
+++++++++++++++++++++НАСТРОЙКА ВРЕМЕНИ++++++++++++++++++++
+
+timedatectl set-timezone Europe/Moscow
+
+++++++++++++++++++++НАСТРОЙКА SSHUSER++++++++++++++++++++
+
+useradd -u 2026 sshuser
+echo 'sshuser:P@ssw0rd' | chpasswd
+usermod -aG wheel sshuser
+echo 'WHEEL_USERS ALL=(ALL:ALL) NOPASSWSD: ALL' > /etc/sudoers.d/sshuser
+
+++++++++++++++++++++НАСТРОЙКА SSH++++++++++++++++++++
+
+echo 'Authorized access only' > /etc/openssh/banner
+echo -e 'Port 2026\nMaxAuthTries 2\nBanner /etc/opennsh/banner\n' >> /etc/openssh/sshd_config
+systemctl restart sshd
+ss -ltnp | grep sshd
+ssh sshuser@127.0.0.1 -p 2026 -------проверка
+
+++++++++++++++++++++НАСТРОЙКА И УСТАНОВКА DNS++++++++++++++++++++
+
+apt-get update && apt-get install nano bind bind-utils -y
+
+echo -e 'search au-team.irpo\nnameserver 127.0.0.1' > /etc/net/ifaces/ens18/resolv.conf
+
+systemctl restart network
+
+rndc-confgen -a -c /etc/bind/rndc.key
+
+cat <<EOF> /etc/bind/options.conf
+logging { };
+options {
+ listen-on { localnets; 127.0.0.1; };
+ forwarders { 77.88.8.7; 77.88.8.3; };
+ recursion yes;
+ allow-recursion { any; };
+ allow-query { any; };
+ dnssec-validation no;
+ 
+ directory "/etc/bind/zone";
+ dump-file "/var/run/named/named_dump.db";
+ statistics-file "/uar/run/named/named.stats";
+ recursing-file "/var/run/named/named.recursing";
+ secroots-file "/var/run/named/named.secroot";
+ pid-file none;
+};
+zone "au-team.irpo" {
+ type master;
+ file "au-team.irpo";
+};
+zone "168.192.in-addr.arpa" {
+ type master;
+ file "168.192.in-addr.arpa";
+};
+
+EOF
+
+--------------------------------------------------------------
+nano /etc/bind/zone/au-team.irpo
+
+$TTL  1D
+@    IN   SOA   au-team.irpo. root.au-team.irpo. (
+                2025110500 ; serial
+                12H        ; refresh
+                1H         ; retry
+                1W         ; expire
+                1H         ; ncache
+            )
+@       IN  NS  hq-srv.au-team.irpo.
+hq-rtr  IN  A   192.168.100.1
+hq-srv  IN  A   192.168.100.2
+hq-cli  IN  A   192.168.200.2
+br-rtr  IN  A   192.168.1.1
+br-srv  IN  A   192.168.1.2
+docker  IN  A   172.16.1.1
+web     IN  A   172.16.2.1
+
+
+
+--------------------------------------------------------------
+nano /etc/bind/zone/168.192.in-addr.arpa
+
+$TTL  1D
+@    IN   SOA   au-team.irpo. root.au-team.irpo. (
+                2025110500 ; serial
+                12H        ; refresh
+                1H         ; retry
+                1W         ; expire
+                1H         ; ncache
+            )
+      IN   NS    au-team.irpo.
+1.100 IN   PTR   hq-rtr.au-team.irpo
+2.100 IN   PTR   hq-srv.au-team.irpo
+2.200 IN   PTR   hq-cli.au-team.irpo
+
+Лучше через nano
+--------------------------------------------------------------
+chown :named /etc/bind/zone/au-team.irpo /etc/bind/zone/168.192.in-addr.arpa
+systemctl enable --now bind
+
+service network restart
+
+systemctl status bind
+
+systemctl restart bind
+
+host br-rtr
+host -t PTR 192.168.100.2
+
+<<<<<<BR-SRV>>>>>>>><<<<<<<BR-SRV>>>>>>>><<<<<<<BR-SRV>>>>>>>><<<<<<<BR-SRV>>>>>>>><<<<<<<BR-SRV>>>>>>>><<<<<<<BR-SRV>>>>>>>><<<<<<<BR-SRV>>>>>>>>
+
+++++++++++++++++++++ЗАДАЁМ ИМЯ++++++++++++++++++++
+
+hostnamectl set-hostname BR-SRV.au-team.irpo
+exec bash
+
+++++++++++++++++++++СОЗДАНИЕ ДИРЕКТОРИЙ ENP И НАСТРОЙКА++++++++++++++++++++
+
+ip link set dev enp7s1 down
+ip link set dev enp7s1 name ens18
+ip link set dev enp7s1 up
+mv /etc/net/ifaces/enp7s1 /etc/net/ifaces/ens18
+---------------------------- в случае если надо, типа основной интерфейс меняем
+
+echo '192.168.3.2/29' > /etc/net/ifaces/ens18/ipv4address
+echo 'default via 192.168.3.1' > /etc/net/ifaces/ens18/ipv4route
+echo 'TYPE=eth' > /etc/net/ifaces/ens18/options
+echo -e 'search au-team.irpo\nnameserver 192.168.100.2' > /etc/net/ifaces/ens18/resolv.conf
+systemctl restart network
+
+++++++++++++++++++++НАСТРОЙКА ВРЕМЕНИ++++++++++++++++++++
+
+timedatectl set-timezone Europe/Moscow
+
+++++++++++++++++++++НАСТРОЙКА SSHUSER++++++++++++++++++++
+
+useradd -u 2026 sshuser
+echo 'sshuser:P@ssw0rd' | chpasswd
+usermod -aG wheel sshuser
+echo 'WHEEL_USERS ALL=(ALL:ALL) NOPASSWSD: ALL' > /etc/sudoers.d/sshuser
+
+++++++++++++++++++++НАСТРОЙКА SSH++++++++++++++++++++
+
+echo 'Authorized access only' > /etc/openssh/banner
+echo -e 'Port 2026\nMaxAuthTries 2\nBanner /etc/opennsh/banner\n' >> /etc/openssh/sshd_config
+systemctl restart sshd
+ss -ltnp | grep sshd
+ssh sshuser@127.0.0.1 -p 2026 -------проверка
+
+
+#############################################################################
+#############################################################################
+############################МОДУЛЬ 2#########################################
+#############################################################################
+#############################################################################
+<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>><<<<<<<HQ-SRV>>>>>>>>
+++++++++++++++++++++RAID++++++++++++++++++++
+lsblk
+parted /dev/sdb
+    mklabel msdos
+    mkpart primary 1MiB 100%
+    set 1 raid on
+    print
+    select /dev/sdc
+    mklabel msdos
+    mkpart primary 1MiB 100%
+    set 1 raid on
+    print
+    quit
+mdadm --create /dev/md0 --level=0 --raid-devices=2 /dev/sdb1 /dev/sdc1
+mdadm --detail --scan >> /etc/mdadm.conf
+mkfs.ext4 /dev/md0
+mkdir /raid
+cp /etc/fstab /etc/fstab.back
+echo '/dev/md0 /raid ext4 defaults 0 0 ' >> /etc/fstab
+mount -av
+df -T
+nano /etc/fstab
+
+++++++++++++++++++++NFS++++++++++++++++++++
+
+apt-get update && apt-get install nfs-server nfs-utils lamp-server nano -y
+mkdir /raid/nfs
+chmod 777 /raid/nfs
+cp /etc/exports /etc/exports.back
+echo '/raid/nfs 192.168.2.0/27 (rw,no_subtree_check,no_root_squash)' >> /ect/exports
+systemctl enable -- now nfs-server
+
+++++++++++++++++++++WEB APP++++++++++++++++++++
+mount -o loop /dev/sr0 /mnt/ -v
+cp /mnt/web/index.php /var/www/html
+cp /mnt/web/logo.png /var/www/html
+
+systemctl enable -- now mariadb
+
+mariadb -e 'CREATE DATABASE webdb;'
+mariadb -e "
+CREATE USER 'web'@'localhost' IDENTIFIED BY 'P@ssw0rd';
+GRANT aLL PRIVILEGES ON webdb.* TO 'web'@'localhost';
+"
+mariadb webdb < /mnt/web/dump.sql
+mariadb -e "USE webdb; SHOW TABLES;"
+
+nano /var/www/html/index.php
+     $servername = "localhost";
+     $username = "web";
+     $password = "P@ssw0rd";
+     $dbname = "webdb";
+systemctl enable --now httpd2.service
+<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>><<<<<<<HQ-CLI>>>>>>>>
+
+
+++++++++++++++++++++YANDEX++++++++++++++++++++
+
+apt-get update && apt-get install yandex-browser -y
+
+++++++++++++++++++++NFS++++++++++++++++++++
+
+mkdir /mnt/nfs
+chmod -R 777 /mnt/nfs
+showmount -e hq-srv
+cp /etc/fstab /etc/fstab.back
+echo '192.168.1.10:/raid/nfs /mnt/nfs nfs rw,soft,_netdev 0 0 ' >> /ect/fstab
+mount -av
+df -T
+
+
+http://web.au-team.irpo
